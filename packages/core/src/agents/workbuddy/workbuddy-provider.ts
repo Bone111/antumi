@@ -35,22 +35,25 @@ export function workbuddyModelsJson(provider: ProviderLaunch): string {
     maxOutputTokens: model.maxOutput ?? DEFAULT_OUTPUT,
     supportsToolCall: true,
     supportsImages: model.images === true,
-    ...(model.efforts.length ? { supportsReasoning: true } : {})
+    ...(model.efforts.length ? { supportsReasoning: true, supportedEfforts: [...model.efforts] } : {})
   }))
   return JSON.stringify({ models, availableModels: provider.models.map((model) => model.id) })
 }
 
-// A stage's own config dir: the CLI's custom models come from here alone, never the account's own
-// models.json. Both variables are set because WORKBUDDY_CONFIG_DIR wins over CODEBUDDY_CONFIG_DIR.
-export async function prepareWorkbuddyProvider(stage: AgentStage, provider: ProviderLaunch): Promise<{ env: Record<string, string> }> {
-  const dir = path.join(launchDir(stage), 'workbuddy-config')
+// Only models.json goes in the stage, through WORKBUDDY_CONFIG_DIR, which the CLI reads it from before
+// CODEBUDDY_CONFIG_DIR; its sessions stay under CODEBUDDY_CONFIG_DIR, as they must outlive the stage for
+// a restart to resume them. Built-in models are off: with no sign-in none of them could answer.
+export async function prepareWorkbuddyProvider(stage: AgentStage, provider: ProviderLaunch): Promise<{ env: Record<string, string>; unsetEnv: string[] }> {
+  const dir = path.join(launchDir(stage), 'workbuddy-models')
   await privateDir(dir)
   await writePrivateFile(path.join(dir, 'models.json'), workbuddyModelsJson(provider))
-  return { env: {
-    CODEBUDDY_CONFIG_DIR: dir,
-    WORKBUDDY_CONFIG_DIR: dir,
-    CODEBUDDY_API_KEY: PROVIDER_SIGNIN_KEY,
-    CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE: '',
-    [PROVIDER_MARK_ENV]: provider.providerId
-  } }
+  return {
+    env: {
+      WORKBUDDY_CONFIG_DIR: dir,
+      CODEBUDDY_API_KEY: PROVIDER_SIGNIN_KEY,
+      CODEBUDDY_DISABLE_BUILTIN_MODELS: '1',
+      [PROVIDER_MARK_ENV]: provider.providerId
+    },
+    unsetEnv: ['CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE']
+  }
 }

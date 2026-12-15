@@ -18,6 +18,8 @@ import { workbuddyBrowserSignIn } from './workbuddy-signin'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from '../../provider-launch'
 import { prepareWorkbuddyProvider, workbuddyProviderModels } from './workbuddy-provider'
 
+const PROVIDER_HISTORY = 'model-provider'
+
 async function workbuddyHistoryEnv(sessionsRoot: string, account?: { id: string; env?: Record<string, string> }): Promise<Record<string, string>> {
   if (!account?.env) throw new Rejection('account-missing', '请先为 WorkBuddy 选择账号')
   return prepareCodebuddyHistory(sessionsRoot, 'workbuddy', account.env.CODEBUDDY_CONFIG_DIR ?? codebuddyHome(), account.id)
@@ -113,8 +115,12 @@ export const workbuddy: AgentAdapter = {
     // Its installed plugins, as plugin folders; none for a locked-down start, and none when the store cannot say.
     prepare: async (stage, mcp, launch) => {
       let base = await shared.launch!.prepare(stage, mcp, launch)
-      if (launch.provider) base = { ...base, ...await prepareWorkbuddyProvider(stage, launch.provider) }
-      else if (launch.isolatedHistory) base = { ...base, env: await workbuddyHistoryEnv(stage.sessionsRoot, launch.account) }
+      if (launch.provider) {
+        const provider = await prepareWorkbuddyProvider(stage, launch.provider)
+        // No account on a provider: its isolated sessions get a folder of their own beside the accounts'.
+        const history = launch.isolatedHistory ? await prepareCodebuddyHistory(stage.sessionsRoot, 'workbuddy', codebuddyHome(), PROVIDER_HISTORY) : {}
+        base = { ...base, env: { ...base.env, ...history, ...provider.env }, unsetEnv: [...base.unsetEnv ?? [], ...provider.unsetEnv] }
+      } else if (launch.isolatedHistory) base = { ...base, env: await workbuddyHistoryEnv(stage.sessionsRoot, launch.account) }
       const dirs = launch.lockdown || !plugins ? [] : await plugins.dirs().catch(() => [])
       return dirs.length ? { ...base, args: [...(base.args ?? []), ...dirs.flatMap((dir) => ['--plugin-dir', dir])] } : base
     }
