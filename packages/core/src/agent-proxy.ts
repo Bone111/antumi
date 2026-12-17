@@ -137,12 +137,16 @@ export class AgentProxyService {
     if (this.settings.mode !== 'system' || (this.checkedAt && Date.now() - this.checkedAt < maxAgeMs)) return
     await this.refresh()
   }
-  applyToLaunch(agent: AgentKind | null, baseEnv: Record<string, string> = {}, baseUnsetEnv: readonly string[] = [], clean = false, inheritedEnv: NodeJS.ProcessEnv = this.env) {
-    const resolved = resolveAgentProxy(this.settings, agent, { env: inheritedEnv, osProxy: this.os, platform: this.platform })
+  applyToLaunch(agent: AgentKind | null, baseEnv: Record<string, string> = {}, baseUnsetEnv: readonly string[] = [], clean = false, inheritedEnv: NodeJS.ProcessEnv = this.env, ignoreInheritedEnv = false) {
+    // A recovery launch drops the proxy core inherited at startup, which may point at a long-dead
+    // port, so resolution falls through to the current global (OS) proxy. A proxy named by the
+    // launch itself is kept regardless, see `given` below.
+    const effective = ignoreInheritedEnv ? withoutEnv(inheritedEnv, PROXY_UNSET_KEYS, this.platform) : inheritedEnv
+    const resolved = resolveAgentProxy(this.settings, agent, { env: effective, osProxy: this.os, platform: this.platform })
     // A proxy the launch itself names (an account's or provider's env) is as explicit as the user's own.
     const given = agentProxyPolicy(this.settings, agent) === 'followGlobal' ? readExplicitEnvProxy(baseEnv, this.platform) : null
     // The daemon may have inherited a different environment before core restarted.
-    const inherited = given?.present ? given : resolved.mode === 'inherit-env' ? readExplicitEnvProxy(inheritedEnv, this.platform) : null
+    const inherited = given?.present ? given : resolved.mode === 'inherit-env' ? readExplicitEnvProxy(effective, this.platform) : null
     const unsetEnv = inherited ? [...PROXY_UNSET_KEYS] : resolved.unsetEnv
     const proxyEnv = inherited ? buildProxyEnvVars(inherited, this.platform) : resolved.env
     const env: Record<string, string> = {}
@@ -231,7 +235,7 @@ export function getActiveAgentProxy(): AgentProxyService | null { return active 
 export async function refreshActiveAgentProxy(maxAgeMs = 3_000): Promise<void> {
   await active?.ensureFresh(maxAgeMs)
 }
-export function applyActiveAgentProxy(agent: AgentKind | null, env: Record<string, string> = {}, unsetEnv: readonly string[] = [], clean = false) { return active?.applyToLaunch(agent, env, unsetEnv, clean) ?? { env, unsetEnv: [...unsetEnv] } }
+export function applyActiveAgentProxy(agent: AgentKind | null, env: Record<string, string> = {}, unsetEnv: readonly string[] = [], clean = false, ignoreInheritedEnv = false) { return active?.applyToLaunch(agent, env, unsetEnv, clean, undefined, ignoreInheritedEnv) ?? { env, unsetEnv: [...unsetEnv] } }
 export function buildActiveAgentChildEnv(agent: AgentKind, env: NodeJS.ProcessEnv = {}, unsetEnv: readonly string[] = [], inheritedEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const defined: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) if (value !== undefined) defined[key] = value

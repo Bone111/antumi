@@ -45,3 +45,13 @@ export function networkFailure(url: string, error: unknown): Error {
   }
   return new Error(`连不上 ${host}${via}：${reasonOf(error)}。换个网络或开关 VPN 后重试`, { cause: error })
 }
+
+// A turn that died on the wire to the model or its proxy, not a refusal or a quota card. Used to
+// decide whether the next user message should relaunch the stage under the current proxy: a bare
+// status code alone is too weak (a model can print one), so it needs connection wording with it.
+const TRANSPORT_FAILURE = /ECONNREFUSED|连接被拒绝|connection refused|ECONNRESET|连接被中断|socket hang up|ETIMEDOUT|连接超时|UND_ERR_CONNECT_TIMEOUT|fetch failed|网络错误|network error/i
+const PROXY_CONTEXT = /经代理|proxy|\b50[023]\b/i
+export function isProxyTransportFailure(error: string | null | undefined): boolean {
+  if (!error) return false
+  return TRANSPORT_FAILURE.test(error) || (PROXY_CONTEXT.test(error) && /连接|connect|refus|拒绝|timeout|超时|network|网络|failed/i.test(error))
+}

@@ -106,6 +106,28 @@ it('refreshes expired system settings before launch and deduplicates simultaneou
   } finally { clock.mockRestore() }
 })
 
+it('a recovery launch drops stale inherited proxy env and uses the current system proxy', async () => {
+  const value = service(settings('system'), {
+    platform: 'win32',
+    env: { HTTPS_PROXY: 'http://inherited:20591' },
+    run: async () => '    ProxyEnable    REG_DWORD    0x1\n    ProxyServer    REG_SZ    127.0.0.1:20592'
+  })
+  setActiveAgentProxy(value)
+  await refreshActiveAgentProxy(0)
+  // Without the switch, a followGlobal agent still inherits the stale port from core's environment.
+  expect(value.applyToLaunch('codex').env.HTTPS_PROXY).toBe('http://inherited:20591')
+  // A recovery launch ignores that stale environment and injects the current OS proxy.
+  const recovered = value.applyToLaunch('codex', { KEEP: 'yes' }, [], false, undefined, true)
+  expect(recovered.env.HTTPS_PROXY).toBe('http://127.0.0.1:20592')
+  expect(recovered.env.HTTPS_PROXY).not.toContain('20591')
+  expect(recovered.env.HTTP_PROXY).toBe('http://127.0.0.1:20592')
+  expect(recovered.env.KEEP).toBe('yes')
+  expect(recovered.unsetEnv).toContain('HTTPS_PROXY')
+  expect(applyActiveAgentProxy('codex', {}, [], false, true).env.HTTPS_PROXY).toBe('http://127.0.0.1:20592')
+  // A proxy named by the launch itself (an account/provider) stays explicit even on recovery.
+  expect(value.applyToLaunch('codex', { HTTPS_PROXY: 'http://account:3128' }, [], false, undefined, true).env.HTTPS_PROXY).toBe('http://account:3128')
+})
+
 it('forwards custom inherited env separately from overrides with and without an active service', () => {
   const inherited = { HTTP_PROXY: 'http://old:8080', KEEP: 'caller', DROP: 'excluded' }
   expect(buildActiveAgentChildEnv('codex', { EXTRA: 'yes' }, ['DROP'], inherited)).toEqual({ HTTP_PROXY: 'http://old:8080', KEEP: 'caller', EXTRA: 'yes' })

@@ -1,4 +1,5 @@
 import { applyActiveAgentProxy, blankProxyUnset, refreshActiveAgentProxy } from './agent-proxy'
+import { isProxyTransportFailure } from './network-failure'
 import type { AgentDefaultModel, ChatCommand, ChatReference, AgentProfile, FileRewind, ModelProvider, ProviderRoute, SkillRef, WorkFailureNotice } from '@antumi/protocol'
 import { agentCliAccess } from './agent-cli-access'
 import { limitChatPage } from './chat-page-limit'
@@ -141,7 +142,7 @@ export type TaskChatLaunch = TaskLaunchOptions & {
 // What a stage's start takes beyond the agent: see TaskChatLaunch; moved says the agent works
 // somewhere else than its last stage did.
 // brief: a file written for the first stage to read before anything else, sent as a handoff is.
-type StageLaunch = { byUser?: boolean; beforeStart?: () => void; providerSwitch?: boolean; skipProjectSetup?: boolean; ref?: string; fresh?: boolean; moved?: boolean; rerouted?: boolean; planOnly?: boolean; backend?: string | null; account?: string | null; readable?: readonly string[]; fork?: ForkPoint; opening?: TaskChatLaunch['opening']; deferOpening?: boolean; brief?: string; references?: ChatReference[]; images?: readonly ChatImage[]; profile?: AgentProfile }
+type StageLaunch = { byUser?: boolean; beforeStart?: () => void; providerSwitch?: boolean; skipProjectSetup?: boolean; ref?: string; fresh?: boolean; moved?: boolean; rerouted?: boolean; planOnly?: boolean; backend?: string | null; account?: string | null; readable?: readonly string[]; fork?: ForkPoint; opening?: TaskChatLaunch['opening']; deferOpening?: boolean; brief?: string; references?: ChatReference[]; images?: readonly ChatImage[]; profile?: AgentProfile; freshProxy?: boolean }
 // What a chat start had got to when it failed: the command built, the environment set, and when
 // the process was asked for.
 type StartAttempt = { command: { command: string; args: readonly string[] }; env: Record<string, string> | null; unsetEnv: readonly string[]; spawnedAt: number | null; preferred: ChatStageOptions['preferred']; backend: string | null }
@@ -352,6 +353,9 @@ export class ConversationService {
   private readonly settleWaiters = new Map<string, Set<() => void>>()
   // The tail of each conversation's sends and retries, for an agent that takes them one at a time.
   private readonly serialActions = new Map<string, Promise<void>>()
+  // Conversations whose last turn died on the wire; the next user message relaunches the stage
+  // under the current proxy, resuming the same provider session.
+  private readonly proxyRestartPending = new Set<string>()
   // Antumi's own questions waiting on the user, by request id.
   private readonly asks = new Map<string, { resolve: (answer: ChatAnswer) => void; reject: (error: Error) => void }>()
   // Conversations a scheduled run is carrying out, by the mode it runs in: nobody is there, so
@@ -393,6 +397,7 @@ export class ConversationService {
       turnFailed: (stage, turn) => {
         const conversation = this.store.get(stage.conversationId)
         if (!conversation?.sessionId || this.stopping.has(conversation.sessionId) || !this.hasOwnFailureNotice(conversation)) return
+        if (isProxyTransportFailure(turn.error)) this.proxyRestartPending.add(conversation.id)
         const id = turnFailureId(stage.stageId, turn.id)
         const reason = turn.failureReason
         this.emit({ type: 'workFailed', notice: { id, conversationId: conversation.id, kind: 'turn', ...(reason && { reason }) } })
@@ -2253,7 +2258,7 @@ export class ConversationService {
     if (saved) await this.importHooks?.before(id, agent, saved)
     const provider = decision.kind === 'provider' ? providerLaunch(decision.route, decision.apiKey) : undefined
     const transfer = handoffPath === null || renewalWaits ? null : { path: handoffPath, note, references: launch.references, images: launch.images, ref: launch.ref, deferred: launch.deferOpening || leaderWaits }
-    const started = await this.startChat(current, stage, saved !== null, transfer, launch.readable ?? [], null, provider, account, launch.beforeStart)
+    const started = await this.startChat(current, stage, saved !== null, transfer, launch.readable ?? [], null, provider, account, launch.beforeStart, undefined, launch.freshProxy)
     if (leaderWaits && transfer) this.renewalHandoffs.set(id, handoffMessage.bind(null, transfer.path))
     if (transfer?.deferred && launch.opening) {
       this.deferredOpenings.set(id, { text: handoffMessage(transfer.path, note), imageIds: [...launch.opening.imageIds], handoffPath: transfer.path })
@@ -2317,7 +2322,8 @@ export class ConversationService {
     // The agent account it runs on otherwise; the stage's account says which.
     account?: AccountLaunch | null,
     beforeStart?: () => void,
-    recoveryFailure?: Rejection
+    recoveryFailure?: Rejection,
+    freshProxy = false
   ): Promise<Conversation> {
     const { id } = current
     const { agent } = stage
@@ -2446,8 +2452,10 @@ export class ConversationService {
         if (prepared.env) env = { ...env, ...prepared.env }
         if (prepared.unsetEnv?.length) unsetEnv = [...new Set([...unsetEnv, ...prepared.unsetEnv])]
       }
-      await refreshActiveAgentProxy()
-      const proxy = applyActiveAgentProxy(agent, env, unsetEnv, Boolean(locked))
+      // A recovery launch must re-read the OS proxy and drop the stale environment core inherited
+      // at startup, otherwise it spawns with the same dead port that just failed the turn.
+      await refreshActiveAgentProxy(freshProxy ? 0 : 3_000)
+      const proxy = applyActiveAgentProxy(agent, env, unsetEnv, Boolean(locked), freshProxy)
       env = proxy.env
       unsetEnv = proxy.unsetEnv
       attempt.env = env
@@ -3460,6 +3468,7 @@ export class ConversationService {
     const writing = this.squadGuard?.(conversation, byUser) ?? null
     const restarting = byUser ? this.restartAfterLetGo(id) : null
     if (restarting) await restarting
+    if (byUser && !steer) await this.restartAfterProxyFailure(id)
     if (adapterOf(conversation.agent).turns?.serialized) {
       return this.serially(id, () => this.sendNow(id, text, imageIds, { queue, steer, writing, byUser, beforeSend, deliveryAttempt }, ref, references))
     }
@@ -3478,6 +3487,30 @@ export class ConversationService {
       if (this.store.get(id)?.sessionId || this.launching.has(id)) return
       return this.continue(id, undefined, undefined, false, true)
     })
+  }
+
+  // A turn lost to the proxy leaves the stage idle but useless. Relaunch it before the next
+  // message, pinned to the same backend/account so the saved provider session is resumed.
+  private async restartAfterProxyFailure(id: string): Promise<void> {
+    if (!this.proxyRestartPending.has(id)) return
+    if (this.launching.has(id) || this.chats.activity(id) !== 'idle') return
+    this.proxyRestartPending.delete(id)
+    const conversation = this.store.get(id)
+    if (!conversation?.sessionId) return
+    const stage = this.store.activeStage(id)
+    const backend = stage?.backend ?? agentDescriptor(conversation.agent).legacyBackend ?? null
+    const account = stage?.account ?? undefined
+    try {
+      await this.stop(id)
+      await this.start(id, conversation.agent, '', false, {
+        backend,
+        ...(account !== undefined ? { account } : {}),
+        freshProxy: true
+      })
+    } catch (error) {
+      console.error('[antumi-core] restarting after a proxy failure failed', error)
+      throw new Rejection('proxy-restart-failed', '代理已恢复但重连失败，请重试')
+    }
   }
 
   // The user's message into the turn a conversation another one manages is running (a delegation's

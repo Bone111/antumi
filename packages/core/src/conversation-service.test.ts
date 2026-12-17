@@ -47,6 +47,9 @@ import { MAX_FRAME_BYTES } from '@antumi/protocol/mobile'
 import * as chatCatalog from './chat-catalog'
 import { codex } from './agents/codex/codex-adapter'
 import { launchDir } from './stage-launch'
+import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
+import { isProxyTransportFailure } from './network-failure'
+import { AgentProxySettings } from '@antumi/protocol'
 
 // The store an image a message names is looked up in; made on the way in.
 function attachmentsAt(root: string): AttachmentStore {
@@ -6611,6 +6614,58 @@ describe('ConversationService', () => {
     await expect(service.validateStartOptions('claude', { effort: 'max' })).resolves.toBeUndefined()
     await service.create('claude', [])
     expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--model', 'opus-future', '--effort', 'max']))
+  })
+
+  it('classifies wire failures for a proxy relaunch without matching a bare status code in a reply', () => {
+    expect(isProxyTransportFailure('Network error: 502 connect ECONNREFUSED 127.0.0.1:20591')).toBe(true)
+    expect(isProxyTransportFailure('502 连接被拒绝：请检查网络代理设置')).toBe(true)
+    expect(isProxyTransportFailure('这一段回答里提到了 502')).toBe(false)
+    expect(isProxyTransportFailure(null)).toBe(false)
+  })
+
+  it('relaunches a chat with the current proxy after a transport failure, keeping its session', async () => {
+    let reads = 0
+    const proxy = new AgentProxyService(
+      AgentProxySettings.parse({ mode: 'system' }),
+      {
+        platform: 'win32',
+        env: { HTTPS_PROXY: 'http://inherited:20591' },
+        run: async () => { reads++; return '    ProxyEnable    REG_DWORD    0x1\n    ProxyServer    REG_SZ    127.0.0.1:20592' }
+      }
+    )
+    setActiveAgentProxy(proxy)
+    const echo = daemon.reply
+    try {
+      const chat = await service.create('claude', [root])
+      expect(daemon.spawns).toHaveLength(1)
+      // The first stage inherits core's proxy environment, stale port and all.
+      expect(daemon.spawns[0]?.env?.HTTPS_PROXY).toBe('http://inherited:20591')
+
+      daemon.reply = (sessionId) => daemon.emit(sessionId, {
+        type: 'result', subtype: 'error_during_execution', is_error: true,
+        result: 'Network error: 502 连接被拒绝 (connect ECONNREFUSED 127.0.0.1:20591)',
+        terminal_reason: 'error', duration_ms: 10
+      })
+      await service.send(chat.id, 'first', [], false, false, undefined, undefined, true)
+      await vi.waitFor(() => expect(service.get(chat.id).chat?.turn).not.toBe('running'))
+      expect(daemon.spawns).toHaveLength(1) // the failing send does not relaunch by itself
+
+      daemon.reply = echo
+      await service.send(chat.id, 'second', [], false, false, undefined, undefined, true)
+      expect(daemon.spawns).toHaveLength(2)
+      // The recovery stage drops the stale inherited port and injects the current OS proxy.
+      expect(daemon.spawns[1]?.env?.HTTPS_PROXY).toBe('http://127.0.0.1:20592')
+      expect(daemon.spawns[1]?.env?.HTTPS_PROXY).not.toContain('20591')
+      expect(service.messages(chat.id).map((message) => message.text)).toContain('second')
+
+      // Once relaunched, a further message stays on the fresh stage.
+      await service.send(chat.id, 'third', [], false, false, undefined, undefined, true)
+      expect(daemon.spawns).toHaveLength(2)
+    } finally {
+      daemon.reply = echo
+      setActiveAgentProxy(null)
+      await proxy.close()
+    }
   })
 
 })
