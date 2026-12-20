@@ -8,6 +8,7 @@ import type { UsageReport } from './usage-source'
 import { ChatHost, STEER_TIMING, type ChatSink, type ChatStage } from './chat-host'
 import { AttachmentStore } from './attachment-store'
 import { ChatLog } from './chat-log'
+import { ChatStageSnapshot } from './chat-stage-snapshot'
 import { fakeChatDaemon } from './fake-chat-agent'
 import { pngBytes } from './image-fixtures'
 import { WireLog } from './wire-log'
@@ -252,6 +253,24 @@ describe('ChatHost', () => {
     await restarted.respond(STAGE.conversationId, 'req-1', { decision: 'allow' })
     expect(daemon.written(sessionId).at(-1)).toMatchObject({ type: 'control_response', response: { request_id: 'req-1' } })
     expect(restarted.items(STAGE).find((item) => item.kind === 'approval')).toMatchObject({ resolution: 'allowed' })
+  })
+
+  it('opens an ended stage from its snapshot without replaying the log', async () => {
+    const { host, sessionId } = await started()
+    await host.send(STAGE.conversationId, 'hello')
+    await flushMicrotasks()
+    host.handleExit(sessionId, 0)
+    const before = host.items({ ...STAGE, ended: true })
+
+    const log = ChatLog.of(root, STAGE.conversationId, STAGE.stageId)
+    expect(ChatStageSnapshot.of(root, STAGE.conversationId, STAGE.stageId).read(log.file)).not.toBeNull()
+
+    const restarted = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    const read = vi.spyOn(ChatLog.prototype, 'read')
+    const after = restarted.items({ ...STAGE, ended: true })
+    expect(read).not.toHaveBeenCalled()
+    expect(after.map(({ revision: _revision, ...item }) => item))
+      .toEqual(before.map(({ revision: _revision, ...item }) => item))
   })
 
   it('tells of a stage it picks up after a restart even when it is idle as it was', async () => {

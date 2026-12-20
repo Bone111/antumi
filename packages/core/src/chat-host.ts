@@ -5,6 +5,7 @@ import { agentDescriptor, ANTUMI_REQUEST_PREFIX, BACKGROUND_ASSISTANT_PREFIX, is
 import type { AttachmentStore } from './attachment-store'
 import { NO_FILES_TO_REWIND, QUESTION_REPLY_PREFIX, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from './chat-driver'
 import { ChatLog, type LoggedRecord } from './chat-log'
+import { ChatStageSnapshot } from './chat-stage-snapshot'
 import { stderrExcerpt, type ChatStartSnapshot } from './chat-start-report'
 import { canRestoreChatQueueEntry, chatDeliveryStatus } from './chat-delivery-status'
 import { clip, turnReply } from './chat-items'
@@ -473,8 +474,16 @@ export class ChatHost {
     return live.attached && live.driver.ready() && live.driver.activity() === 'idle' && this.queued(live).length === 0
   }
 
-  // A running stage's items, or an ended one's rebuilt from its log.
+  // A running stage's items, or an ended one's rebuilt from its log. An ended stage with a
+  // snapshot skips replaying its whole log: the snapshot holds the raw items, settled here the
+  // same way a replay would be. A cut stage needs the two-replay state merge below, so it stays
+  // on the log.
   items(stage: ChatStage): ChatItem[] {
+    if (stage.ended && stage.cutAt == null) {
+      const log = ChatLog.of(this.sessionsRoot, stage.conversationId, stage.stageId)
+      const snapshot = ChatStageSnapshot.of(this.sessionsRoot, stage.conversationId, stage.stageId).read(log.file)
+      if (snapshot) return settledItems(snapshot)
+    }
     const all = this.driverOf(stage).items.list()
     const { cutAt } = stage
     // The cut decides what was said; the state (queue, model, mode) stays as the stage last reported it.
@@ -521,6 +530,14 @@ export class ChatHost {
     const cut = cutAt === null ? undefined : { at: cutAt, driver: replay(cutAt) }
     if (live) return cut?.driver ?? live.driver
     const driver = cached?.driver ?? replay(null)
+    // Backfill ended stages that predate snapshots: one cold replay, then fast opens. The cut
+    // driver is not full, so only the full replay is written.
+    if (stage.ended && !cached) {
+      try {
+        ChatStageSnapshot.of(this.sessionsRoot, stage.conversationId, stage.stageId)
+          .write(ChatLog.of(this.sessionsRoot, stage.conversationId, stage.stageId).file, driver.items.list())
+      } catch { /* a snapshot is only a cache; failing to write it must not break replay */ }
+    }
     this.remember(stage.stageId, driver, cut ?? cached?.cut)
     return cut?.driver ?? driver
   }
@@ -1249,6 +1266,12 @@ export class ChatHost {
     live.started?.reject(this.startFailure(live, live.driver.failure() ?? 'exited'))
     live.started = null
     this.flush(live)
+    // Persist the rebuilt items before dropping the live driver, so the next open reads a compact
+    // snapshot instead of replaying the whole log. Best-effort: cache I/O must fail quietly.
+    try {
+      ChatStageSnapshot.of(this.sessionsRoot, live.conversationId, live.stageId)
+        .write(live.log.file, live.driver.items.list())
+    } catch { /* a snapshot is only a cache */ }
     this.lives.delete(live.sessionId)
     this.clearSilence(live)
     this.remember(live.stageId, live.driver)
