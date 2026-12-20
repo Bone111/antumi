@@ -537,7 +537,7 @@ export interface MessageValues {
   "Squads.edit": { value1: unknown }
   "Squads.member": { value1: unknown }
   "Squads.teamMembers": NoValues
-  "Squads.developmentAndTestingRunSequentiallyReadOnlyAnalysis": NoValues
+  "Squads.whoRunsAtOnce": NoValues
   "Squads.instructionsForTheLeader": NoValues
   "Squads.noneTheLeaderAssignsWorkBasedOnThe": NoValues
   "Squads.runningTasksKeepTheirStartupConfigurationChangesHere": NoValues
@@ -570,7 +570,6 @@ export interface MessageValues {
   "Squads.autosaved": NoValues
   "Squads.notSaved": { message: unknown }
   "Squads.pickSeatToEdit": NoValues
-  "Squads.upToMembersIncludingTheLeader": { MAX_MEMBERS: number | string }
   "Squads.addMember": NoValues
   "Squads.optional": NoValues
   "Squads.assignmentRulesCollaborationAndAcceptanceCriteriaReadBy": NoValues
@@ -1405,6 +1404,7 @@ export interface MessageValues {
   "ConversationChat.completed": { why: unknown; took: unknown }
   "ConversationChat.interrupted": { why: unknown; took: unknown; value3: unknown }
   "ConversationChat.failed": { why: unknown; took: unknown; value3: unknown }
+  "ConversationChat.errorDetails": NoValues
   "ConversationChat.restarting": NoValues
   "ConversationChat.dismissExitNotice": NoValues
   "ConversationChat.ttfb": { value: unknown }
@@ -5164,6 +5164,7 @@ export interface MessageValues {
   "SquadLaunchDialog.thisProjectIsNotAGitRepositoryChanges": NoValues
   "SquadLaunchDialog.createADevelopmentSquadFirst": NoValues
   "SquadLaunchDialog.startPlanning": NoValues
+  "SquadWorkPanel.resultHeld": NoValues
   "SquadWorkPanel.developing": NoValues
   "SquadWorkPanel.awaitingReview": NoValues
   "SquadWorkPanel.paused": NoValues
