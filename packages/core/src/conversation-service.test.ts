@@ -1265,11 +1265,15 @@ describe('ConversationService', () => {
     const first = service.chatPage(id)
     expect(first.items.some((item) => item.kind === 'assistant' && item.text === 'first')).toBe(true)
 
+    // A restarted core opens it from the snapshot the first read left.
+    service = serve()
     const reads = vi.spyOn(ChatLog.prototype, 'read')
-    const second = service.chatPage(id)
-    expect(reads).not.toHaveBeenCalled()
-    expect(second.items).toEqual(first.items)
-    reads.mockRestore()
+    try {
+      expect(service.chatPage(id).items).toEqual(first.items)
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      reads.mockRestore()
+    }
   })
 
   it('checks new refs without rebuilding old instructions or replaying evicted stages again', async () => {
