@@ -4,6 +4,7 @@ import { useTeamCalls } from '../team-calls'
 import { getLanguage, getLocale, t, tr } from '../i18n'
 import { HelperTurnCost } from './HelperTurnCost'
 import { TurnPerformance } from './TurnPerformance'
+import { TurnStats, TurnTokenEstimates } from './TurnStats'
 import { addQuote } from '../chat-quotes'
 import { focusChatInput } from '../helper-conversations'
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -52,7 +53,7 @@ import { ChatSubagents } from './ChatSubagents'
 import { ChatTodosLine, TodoHistory } from './ChatTodos'
 import { ChatUsageLimitEntry } from './ChatUsageLimit'
 import { ChatWorking, type WorkingPhase } from './ChatWorking'
-import { RunningOutputTokens } from '../output-speed'
+import { estimateTurnTokens, RunningOutputTokens } from '../output-speed'
 import { CopyButton } from './CopyButton'
 import { ChatEditsCard, ChatPaths, ChatToolCard, ChatToolRun, editDisclosures } from './ChatToolCard'
 import { ChatMemoryOwner } from '../agent-memories'
@@ -107,8 +108,9 @@ function tokensText(item: Extract<ChatItem, { kind: 'turn' }>): string {
 
 // How a turn ended, how long it ran and what it cost: the one place the turn's totals read.
 // `terse` leaves out "completed" where nothing else names the turn: only an ending that went wrong is worded.
-function turnSummary(item: TurnItem, terse = false): { text: string; detail?: string } {
-  const took = (item.durationMs !== null ? ` · ${workedFor(item.durationMs)}` : '') + tokensText(item)
+// `withoutNumbers` leaves the totals to TurnStats, which says them in the reply's action bar.
+function turnSummary(item: TurnItem, terse = false, withoutNumbers = false): { text: string; detail?: string } {
+  const took = withoutNumbers ? '' : (item.durationMs !== null ? ` · ${workedFor(item.durationMs)}` : '') + tokensText(item)
   // What opened a turn of the agent's own; an older core, or an agent that does not say, leaves it unnamed.
   const why = !item.resumed ? '' : item.resumedBy === 'command' ? t('ConversationChat.resumedAfterBackgroundCommand') : item.resumedBy === 'subagent' ? t('ConversationChat.resumedAfterSubAgentReturned') : t('ConversationChat.autoResumed')
   if (item.state === 'completed') return { text: terse && !why ? took.replace(/^ · /, '') : t('ConversationChat.completed', { why, took }) }
@@ -523,7 +525,7 @@ function AssistantReply({ conversationId, item, completedAt, ending, blockKey }:
   const replyAgent = byStage.get(item.stageId)?.agent ?? current.agent
   const visualization = agentDescriptor(replyAgent).inlineVisualizations === 'codex' ? { conversationId, stageId: item.stageId } : undefined
   const foldedTurns = useContext(FoldedTurns)
-  const endingText = ending ? (compact && ending.state === 'completed' ? helperDuration(ending) : turnSummary(ending, !compact).text) : ''
+  const endingText = ending ? (compact && ending.state === 'completed' ? helperDuration(ending) : turnSummary(ending, !compact, true).text) : ''
   // A stored reply can still end in Cursor's or Antigravity's raw execution error. Say what happened instead.
   const failure = item.streaming ? null : (
     cursorProviderError(item.text, getLocale())
@@ -544,7 +546,7 @@ function AssistantReply({ conversationId, item, completedAt, ending, blockKey }:
       {(completedAt !== undefined || ((parentId || background) && !item.streaming)) && text && (
         <div className="chat-message-actions">
           <CopyButton text={shown} label={shown !== text ? t('ChatContextMenu.copyTranslation') : t('ConversationChat.copyReply')} />
-          {completedAt !== undefined && <MessageTime at={completedAt} />}
+          {ending && !compact ? <TurnStats turn={ending} /> : completedAt !== undefined && <MessageTime at={completedAt} />}
           {ending && (!compact || ending.state !== 'completed' || !foldedTurns.has(itemKey(ending))) && <>{endingText && <span className="chat-turn chat-turn-inline" data-state={ending.state}>{endingText}</span>}{!compact && <TurnPerformance turn={ending} agent={byStage.get(ending.stageId)?.agent ?? current.agent} collapsible />}{compact && <HelperTurnCost turn={ending} />}</>}
           {translated.foreign && <TranslateButton translated={translated} what={t('ConversationChat.thisReply')} />}
           {!background && <ForkButton item={item} />}
@@ -704,7 +706,7 @@ function TurnChanges({ conversationId, fold, files, turn, reply, collapsible }: 
   const shown = showAll ? files : files.slice(0, 3)
   const inProject = (path: string) => surface.changes !== null && surface.inProject(path)
   const reviewable = files.some((file) => inProject(file.path))
-  const summary = turnSummary(turn, true)
+  const summary = turnSummary(turn, true, true)
   return (
     <div className="chat-turn-result">
       <div className="chat-changes-rollup">
@@ -757,7 +759,7 @@ function TurnChanges({ conversationId, fold, files, turn, reply, collapsible }: 
       </div>
       <div className="chat-message-actions chat-turn-actions">
         {reply && <CopyButton text={translated.shown} label={translated.shown !== reply.text ? t('ChatContextMenu.copyTranslation') : t('ConversationChat.copyReply')} />}
-        {reply && <MessageTime at={turn.at} />}
+        <TurnStats turn={turn} />
         {summary.text && <span className="chat-turn-summary-static" data-state={turn.state}>{summary.text}</span>}
         {summary.detail && <ProblemDetail summary={summary.text} detail={summary.detail} label={t('ConversationChat.errorDetails')} />}
         <TurnPerformance turn={turn} agent={byStage.get(turn.stageId)?.agent ?? current.agent} collapsible />
@@ -1076,6 +1078,8 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
   )
   // Each stage has one; the running stage's is the newest.
   const state = useMemo(() => items.findLast((item): item is Extract<ChatItem, { kind: 'state' }> => item.kind === 'state') ?? null, [items, getLanguage()])
+  // For an agent that reports no usage: what each turn likely read and wrote, counted from its text.
+  const turnTokenEstimates = useMemo(() => estimateTurnTokens(items), [items])
 
   // A plan the agent proposes opens beside the conversation, once; the user may close it again.
   const waitingPlan = pending.find(isPlanApproval)
@@ -1294,6 +1298,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
   const stopBackground = useCallback(async (tool: { id: string }) => (await perform((rpc) => rpc.call('conversations.stopBackground', { id, itemId: tool.id }))) !== null, [id])
   return (
     <ChatVariant.Provider value={variant}>
+    <TurnTokenEstimates.Provider value={turnTokenEstimates}>
     <InvestigationPrompt.Provider value={investigation}>
     <FoldedTurns.Provider value={foldedTurns}>
     <ChatSurfaceContext.Provider value={shown}>
@@ -1425,6 +1430,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     </ChatSurfaceContext.Provider>
     </FoldedTurns.Provider>
     </InvestigationPrompt.Provider>
+    </TurnTokenEstimates.Provider>
     </ChatVariant.Provider>
   )
 }

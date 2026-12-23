@@ -8465,8 +8465,10 @@ div.inspector-empty > p { margin: 0 0 8px; }
 
 .chat-turn { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 /* On the reply's line of actions, after its time: the turn's outcome and how long it took. */
-/* The line stays in view once it carries the turn's outcome, as the change card's line does. */
-.chat-message-actions:has(.chat-turn-inline) { opacity: 1; }
+/* The line stays in view once it carries the turn's outcome, as the change card's line does, and
+   when it carries the turn's numbers (TurnStats) so they are readable without hovering. */
+.chat-message-actions:has(.chat-turn-inline),
+.chat-message-actions:has(.chat-turn-stats) { opacity: 1; }
 .chat-turn-inline { align-self: center; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .chat-turn-inline::before { content: '·'; margin: 0 6px 0 4px; }
 .chat-turn[data-state='failed'] { color: var(--danger); }
@@ -8638,6 +8640,12 @@ div.inspector-empty > p { margin: 0 0 8px; }
 /* The numbers that say how the running turn goes; what it is at shows in the conversation above. */
 .chat-working { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 0 0; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .chat-working-part { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+/* A turn's numbers in a reply's action bar (TurnStats): the same quiet style as the rest of the
+   bar, each part after the first behind a dot. */
+.chat-turn-stats { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.chat-turn-stats-part { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.chat-turn-stats-dot { opacity: 0.6; }
+.chat-turn-stats-part:first-child .chat-turn-stats-dot { display: none; }
 /* The working line's mark, by what the agent is at (see PhaseIcon). */
 /* In the tool rows' column: their 16px icon box from the same edge, and the words after it where theirs start. */
 .chat-working-icon { display: inline-grid; place-items: center; flex-shrink: 0; width: 16px; height: 16px; margin: 0 -2px; color: var(--text-3); }

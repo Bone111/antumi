@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '@antumi/protocol'
-import { estimateOutputTokens, LiveOutputRate, RunningOutputTokens, WorkingOutput } from './output-speed'
+import { estimateOutputTokens, estimateTurnTokens, LiveOutputRate, RunningOutputTokens, WorkingOutput } from './output-speed'
 
 type TextItem = Extract<ChatItem, { kind: 'assistant' | 'reasoning' }>
 const text = (id: string, kind: TextItem['kind'], body: string): TextItem =>
@@ -61,6 +61,32 @@ describe('counting a running reply', () => {
     expect(counting.count([turn('t:0'), text('a:0', 'assistant', 'one two')])).toBe(2)
     // An item no longer being written is dropped, and cannot be counted a second time.
     expect(counting.count([text('a:1', 'assistant', 'nine')])).toBe(1)
+  })
+})
+
+describe('estimating a finished turn that reported no usage', () => {
+  const user = (id: string, body: string): ChatItem => ({ id, stageId: 's', revision: 1, at: 0, kind: 'user', text: body, images: [] })
+  const tool = (id: string, input: string, output: string): ChatItem =>
+    ({ id, stageId: 's', revision: 1, at: 0, kind: 'tool', name: 'Bash', title: 'ls', input, output, status: 'done', diffs: [] })
+
+  it('reads a turn\'s input as what came before its writing, and its output as its own reply and thoughts', () => {
+    const estimates = estimateTurnTokens([
+      user('u:0', 'abcd'),                    // 1 token
+      text('a:0', 'assistant', 'abcdabcd'),   // 2 tokens
+      turn('t:0'),
+      user('u:1', 'abcd'),                    // 1 token
+      tool('tool:0', 'abcd', 'abcd'),         // 2 tokens read
+      text('a:1', 'reasoning', 'abcd'),       // 1 token
+      text('a:2', 'assistant', 'abcd'),       // 1 token
+      turn('t:1')
+    ])
+    expect(estimates.get('t:0')).toEqual({ input: 1, output: 2 })
+    // Earlier turn (1 read + 2 written), this turn's user (1) and tool result (2): 6 read, 2 written.
+    expect(estimates.get('t:1')).toEqual({ input: 6, output: 2 })
+  })
+
+  it('leaves a turn with no text to count at zero', () => {
+    expect(estimateTurnTokens([turn('t:0')]).get('t:0')).toEqual({ input: 0, output: 0 })
   })
 })
 

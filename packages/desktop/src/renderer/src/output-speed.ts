@@ -75,6 +75,32 @@ function isOutput(item: ChatItem): item is Extract<ChatItem, { kind: 'assistant'
   return item.kind === 'assistant' || item.kind === 'reasoning'
 }
 
+export type TurnTokenEstimate = { input: number; output: number }
+
+// What each finished turn likely read and wrote, for an agent that reports no usage: counted from the
+// conversation's text the way a running reply is (estimateOutputTokens). `output` is what the turn
+// wrote itself (its reply and thoughts); `input` is everything it had to read by the time it ended —
+// earlier turns, this turn's user messages and its tool results.
+export function estimateTurnTokens(items: readonly ChatItem[]): Map<string, TurnTokenEstimate> {
+  const estimates = new Map<string, TurnTokenEstimate>()
+  let context = 0
+  let output = 0
+  for (const item of items) {
+    if (item.kind === 'turn') {
+      estimates.set(item.id, { input: context, output })
+      context += output
+      output = 0
+    } else if (item.kind === 'user') {
+      context += estimateOutputTokens(item.text)
+    } else if (isOutput(item)) {
+      output += estimateOutputTokens(item.text)
+    } else if (item.kind === 'tool') {
+      context += estimateOutputTokens(item.input ?? '') + estimateOutputTokens(item.output ?? '')
+    }
+  }
+  return estimates
+}
+
 // The speed a reply is being written at right now.
 export class LiveOutputRate {
   private samples: Sample[] = []

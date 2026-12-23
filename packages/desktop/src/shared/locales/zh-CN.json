@@ -8545,5 +8545,11 @@
     "invalid": "请填写该平台提供的 HTTPS Webhook 地址。",
     "invalidSecret": "此平台无需签名密钥。",
     "missing": "此 Webhook 已不可用。"
+  },
+  "TurnStats": {
+    "inputTokens": "{tokens} 输入 tokens",
+    "outputTokens": "{tokens} 输出 tokens",
+    "totalTokens": "{tokens} tokens",
+    "duration": "耗时 {duration}"
   }
 }

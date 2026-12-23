@@ -8545,5 +8545,11 @@
     "invalid": "Enter a valid HTTPS webhook URL for this platform.",
     "invalidSecret": "This platform does not use a signing secret.",
     "missing": "This webhook is no longer available."
+  },
+  "TurnStats": {
+    "inputTokens": "{tokens} input tokens",
+    "outputTokens": "{tokens} output tokens",
+    "totalTokens": "{tokens} tokens",
+    "duration": "Took {duration}"
   }
 }

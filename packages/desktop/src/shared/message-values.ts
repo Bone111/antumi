@@ -7852,4 +7852,8 @@ export interface MessageValues {
   "Webhook.invalid": NoValues
   "Webhook.invalidSecret": NoValues
   "Webhook.missing": NoValues
+  "TurnStats.inputTokens": { tokens: unknown }
+  "TurnStats.outputTokens": { tokens: unknown }
+  "TurnStats.totalTokens": { tokens: unknown }
+  "TurnStats.duration": { duration: unknown }
 }

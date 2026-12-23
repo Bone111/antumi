@@ -8545,5 +8545,11 @@
     "invalid": "Insira um webhook HTTPS válido URL para esta plataforma.",
     "invalidSecret": "Esta plataforma não usa segredo de assinatura.",
     "missing": "Este webhook não está mais disponível."
+  },
+  "TurnStats": {
+    "inputTokens": "{tokens} tokens de entrada",
+    "outputTokens": "{tokens} tokens de saída",
+    "totalTokens": "{tokens} tokens",
+    "duration": "Demorou {duration}"
   }
 }
